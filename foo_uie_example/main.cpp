@@ -12,13 +12,14 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <memory>
 
 #include "../foobar2000/SDK/foobar2000.h"
 
 #include "../columns_ui-sdk/ui_extension.h"
 
 /** Declare some information about our component */
-DECLARE_COMPONENT_VERSION("ExplorerTree Columns UI Panel", "1.0", "compiled: " __DATE__);
+DECLARE_COMPONENT_VERSION("ExplorerTree Columns UI Panel", "1.0.1", "compiled: " __DATE__);
 
 /**
  * The GUID that identifies our panel.
@@ -138,7 +139,16 @@ private:
 
     /** Our child window */
     HWND wnd_static{nullptr};
-    HMODULE hDll;
+    HMODULE hDll{nullptr};
+    std::unique_ptr<cui::colours::dark_mode_notifier> dark_mode_notifier;
+
+    void update_dark_mode() const
+    {
+        auto set_dark_mode = reinterpret_cast<SetBoolFunc>(GetProcAddress(hDll, "SetDarkMode"));
+        if (set_dark_mode) {
+            set_dark_mode(cui::colours::is_dark_mode_active());
+        }
+    }
 
     void LoadLibraryImpl()
     {
@@ -210,11 +220,8 @@ LRESULT ExampleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
                 regFunc((void*)Host_AddFolder);
             }
 
-            auto setDarkMode = (SetBoolFunc)GetProcAddress(hDll, "SetDarkMode");
-            if (setDarkMode) {
-                auto colorHelper = cui::colours::helper();
-                setDarkMode(colorHelper.is_dark_mode_active());
-            }
+            update_dark_mode();
+            dark_mode_notifier = std::make_unique<cui::colours::dark_mode_notifier>([this] { update_dark_mode(); });
         }
         //wnd_static = CreateWindowEx(0, WC_STATIC, _T("Example panel"), WS_CHILD | WS_VISIBLE, 0, 0, rc.right, rc.bottom,
         //    wnd, HMENU(0), core_api::get_my_instance(), nullptr);
@@ -226,11 +233,14 @@ LRESULT ExampleWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowPos(wnd_static, 0, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER);
         break;
     case WM_DESTROY:
+        dark_mode_notifier.reset();
+
         /** DefWindowProc will destroy our child window. Set our window handle to nullptr now. */
         wnd_static = nullptr;
 
         if (hDll) {
             FreeLibrary(hDll);
+            hDll = nullptr;
         }
         break;
     default:

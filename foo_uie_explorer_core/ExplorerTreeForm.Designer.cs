@@ -65,6 +65,6 @@ namespace foo_uie_explorer_core
 
         #endregion
 
-        private TreeView treeView_explorer;
+        private ExplorerTreeView treeView_explorer;
     }
 }

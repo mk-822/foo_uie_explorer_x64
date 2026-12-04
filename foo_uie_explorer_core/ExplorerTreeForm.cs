@@ -68,6 +68,7 @@ namespace foo_uie_explorer_core
                 contextMenuStrip.BackColor = SystemColors.Window;
                 contextMenuStrip.ForeColor = SystemColors.WindowText;
             }
+            treeView_explorer.SetDarkMode(flag);
         }
 
         private void ExplorerTreeForm_Shown(object sender, EventArgs e)
@@ -537,6 +538,109 @@ namespace foo_uie_explorer_core
     // Handle label/icon double-clicks directly so playlist actions do not also toggle the tree.
     internal sealed class ExplorerTreeView : TreeView
     {
+        private const int WM_NCPAINT = 0x0085;
+        private const int WM_PRINT = 0x0317;
+        private const int PRF_NONCLIENT = 0x0002;
+        private const int OBJID_HSCROLL = -6;
+        private const int OBJID_VSCROLL = -5;
+        private const int STATE_SYSTEM_INVISIBLE = 0x00008000;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_UPDATENOW = 0x0100;
+        private const uint RDW_FRAME = 0x0400;
+        private bool darkMode;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ScrollBarInfo
+        {
+            public int Size;
+            public NativeRect Bounds;
+            public int LineButtonSize, ThumbTop, ThumbBottom, Reserved;
+            public int State, FirstButtonState, FirstTrackState, ThumbState, LastTrackState, LastButtonState;
+        }
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SetWindowTheme(IntPtr window, string? subAppName, string? subIdList);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetScrollBarInfo(IntPtr window, int objectId, ref ScrollBarInfo info);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect bounds);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindowDC(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RedrawWindow(IntPtr window, IntPtr updateRect, IntPtr updateRegion, uint flags);
+
+        internal void SetDarkMode(bool enabled)
+        {
+            if (darkMode == enabled) return;
+
+            darkMode = enabled;
+            if (IsHandleCreated) ApplyScrollBarTheme();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (darkMode) ApplyScrollBarTheme();
+        }
+
+        private void ApplyScrollBarTheme()
+        {
+            // Columns UI's recommended per-window theme for native scrollbars.
+            SetWindowTheme(Handle, darkMode ? "DarkMode_Explorer" : null, null);
+            RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
+        }
+
+        private static bool TryGetScrollBarBounds(IntPtr window, int objectId, out NativeRect bounds)
+        {
+            var info = new ScrollBarInfo { Size = Marshal.SizeOf<ScrollBarInfo>() };
+            bool visible = GetScrollBarInfo(window, objectId, ref info)
+                && (info.State & STATE_SYSTEM_INVISIBLE) == 0;
+            bounds = info.Bounds;
+            return visible;
+        }
+
+        private void PaintScrollBarCorner(IntPtr window, IntPtr printDc)
+        {
+            // Windows draws the shared corner with a light brush even with dark scrollbars.
+            if (!TryGetScrollBarBounds(window, OBJID_VSCROLL, out var vertical)
+                || !TryGetScrollBarBounds(window, OBJID_HSCROLL, out var horizontal)
+                || !GetWindowRect(window, out var bounds)) return;
+
+            var corner = Rectangle.FromLTRB(vertical.Left - bounds.Left, horizontal.Top - bounds.Top,
+                vertical.Right - bounds.Left, horizontal.Bottom - bounds.Top);
+            if (corner.Width <= 0 || corner.Height <= 0) return;
+
+            IntPtr dc = printDc != IntPtr.Zero ? printDc : GetWindowDC(window);
+            if (dc == IntPtr.Zero) return;
+
+            try
+            {
+                using var graphics = Graphics.FromHdc(dc);
+                using var brush = new SolidBrush(BackColor);
+                graphics.FillRectangle(brush, corner);
+            }
+            finally
+            {
+                if (printDc == IntPtr.Zero) ReleaseDC(window, dc);
+            }
+        }
+
         protected override void WndProc(ref Message m)
         {
             const int WM_LBUTTONDBLCLK = 0x0203;
@@ -554,6 +658,10 @@ namespace foo_uie_explorer_core
                 }
             }
             base.WndProc(ref m);
+            if (darkMode && m.Msg == WM_NCPAINT)
+                PaintScrollBarCorner(m.HWnd, IntPtr.Zero);
+            else if (darkMode && m.Msg == WM_PRINT && (m.LParam.ToInt64() & PRF_NONCLIENT) != 0)
+                PaintScrollBarCorner(m.HWnd, m.WParam);
         }
     }
 }
